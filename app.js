@@ -416,6 +416,12 @@ function bindEvents() {
     $('cancelQuestionBtn').addEventListener('click', closeQuestionDialog);
     $('archiveQuestionBtn').addEventListener('click', archiveActiveQuestion);
     els.questionForm.addEventListener('submit', saveQuestion);
+    $('questionListSelect').addEventListener('change', () => {
+        const creating = $('questionListSelect').value === '__new__';
+        $('questionNewListField').hidden = !creating;
+        $('questionNewListName').required = creating;
+        if (creating) $('questionNewListName').focus();
+    });
     $('qType').addEventListener('change', () => renderAnswerEditor());
     $('qFormat').addEventListener('change', setComprehensionMode);
     $('comprehensionQuestion').addEventListener('change', event => {
@@ -919,6 +925,7 @@ function listenForLists() {
         lists = [];
         renderListFilterOptions();
         renderImportListOptions();
+        renderQuestionListOptions();
         renderLists();
         return;
     }
@@ -931,6 +938,7 @@ function listenForLists() {
         });
         renderListFilterOptions();
         renderImportListOptions();
+        renderQuestionListOptions();
         renderLists();
         render();
     });
@@ -1467,6 +1475,7 @@ function openQuestionDialog(question = null) {
         : 'Class, subject, chapter, topic, and status apply to all questions.';
     $('saveQuestionBtn').textContent = 'Save Question';
     $('questionSaveStatus').textContent = '';
+    renderQuestionListOptions();
     els.questionDialogTitle.textContent = activeQuestionId ? 'Edit Question' : 'New Question';
     $('archiveQuestionBtn').hidden = !activeQuestionId;
     $('archiveQuestionBtn').textContent = question?.status === 'archived' ? 'Unarchive' : 'Archive';
@@ -1475,7 +1484,7 @@ function openQuestionDialog(question = null) {
     $('newQuestionChapter').value = '';
     $('newQuestionTopic').value = '';
     $('qDifficulty').value = question?.difficulty || 'Medium';
-    $('qType').value = question?.type || 'mcq';
+    $('qType').value = question?.type || 'short_answer';
     $('qStatus').value = question?.status === 'archived' ? question.previousStatus || 'published' : question?.status || 'published';
     $('qPrompt').innerHTML = sanitizeRich(question?.promptHtml || '');
     $('qExplanation').value = question?.explanation || '';
@@ -1674,12 +1683,18 @@ async function saveQuestion(event) {
         return toast('Add a shared description or passage');
     }
     if (!existing) payload.verified = false;
+    const listSelection = $('questionListSelect').value;
+    const newListName = $('questionNewListName').value.trim();
+    if (listSelection === '__new__' && !newListName) return toast('Enter a new list name');
+    if (!listSelection && !window.confirm('Save without adding to a list? The question(s) will be saved in the question bank only.')) return;
+    if (listSelection && listSelection !== '__new__' && !lists.some(list => list.id === listSelection && list.ownerUid === currentUser.uid && list.status !== 'archived')) return toast('Choose one of your active lists');
     const saveButton = $('saveQuestionBtn');
     saveButton.disabled = true;
     saveButton.textContent = 'Saving…';
     try {
+        const batch = writeBatch(db);
+        const savedQuestionIds = [];
         if (isComprehension) {
-            const batch = writeBatch(db);
             const passageRef = doc(collection(db, PASSAGES_COLLECTION));
             const groupId = passageRef.id;
             const passageHtml = sanitizeRich($('qPassage').innerHTML);
@@ -1689,7 +1704,9 @@ async function saveQuestion(event) {
                 createdAt: serverTimestamp(), updatedAt: serverTimestamp()
             });
             children.forEach((child, index) => {
-                batch.set(doc(collection(db, COLLECTIONS.questions)), {
+                const questionRef = doc(collection(db, COLLECTIONS.questions));
+                savedQuestionIds.push(questionRef.id);
+                batch.set(questionRef, {
                     ...payload, ...child,
                     comprehensionId: groupId,
                     comprehensionIndex: index,
@@ -1697,10 +1714,9 @@ async function saveQuestion(event) {
                     createdAt: serverTimestamp()
                 });
             });
-            await batch.commit();
-            toast(`Comprehension created with ${children.length} questions`);
+
         } else if (activeQuestionId) {
-            const batch = writeBatch(db);
+            savedQuestionIds.push(activeQuestionId);
             if (referencesPassage(existing)) {
                 batch.update(doc(db, PASSAGES_COLLECTION, existing.comprehensionId), {
                     passageHtml: sanitizeRich($('qPassage').innerHTML),
@@ -1715,19 +1731,35 @@ async function saveQuestion(event) {
                 chapter: deleteField(),
                 topic: deleteField()
             });
-            await batch.commit();
-            toast('Question updated');
+
         } else {
             payload.createdAt = serverTimestamp();
-            await addDoc(collection(db, COLLECTIONS.questions), payload);
-            toast('Question created');
+            const questionRef = doc(collection(db, COLLECTIONS.questions));
+            savedQuestionIds.push(questionRef.id);
+            batch.set(questionRef, payload);
         }
+        let createdList = null;
+        if (listSelection === '__new__') {
+            const listRef = doc(collection(db, COLLECTIONS.lists));
+            createdList = { id: listRef.id, name: newListName, ownerUid: currentUser.uid, status: 'active', questionIds: savedQuestionIds };
+            const { id, ...listData } = createdList;
+            batch.set(listRef, { ...listData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        } else if (listSelection) {
+            batch.update(doc(db, COLLECTIONS.lists, listSelection), { questionIds: arrayUnion(...savedQuestionIds), updatedAt: serverTimestamp() });
+        }
+        await batch.commit();
+        if (createdList) {
+            if (!lists.some(list => list.id === createdList.id)) lists.unshift(createdList);
+            $('questionNewListName').value = '';
+            renderQuestionListOptions(createdList.id);
+        }
+        toast(isComprehension ? `Comprehension created with ${children.length} questions` : existing ? 'Question updated' : 'Question created');
         closeQuestionDialog();
         loadQuestionPage(questionPage);
     } catch (error) {
         console.error('Question save failed', error);
         saveStatus.textContent = error.code === 'permission-denied' || error.code === 'firestore/permission-denied'
-            ? 'Question was not saved: Firestore denied permission to write qb_questions_v1. Check the deployed question create/update rules and your account or section permissions. Your entered content is still here.'
+            ? 'Question was not saved: Firestore denied permission to save the question, passage, or selected list. Check your account permissions and deployed rules. Your entered content is still here.'
             : `Question was not saved (${error.code || 'unknown error'}): ${error.message || 'Please try again.'} Your entered content is still here.`;
     } finally {
         saveButton.disabled = false;
@@ -2626,6 +2658,15 @@ async function confirmImport() {
     invalidateImportPreview('Import complete. Paste or upload CSV, then click Preview before importing again.');
     toast(selectedListId ? 'Questions imported and added to list' : 'Questions imported');
     loadQuestionPage(0);
+}
+
+function renderQuestionListOptions(selected = $('questionListSelect').value) {
+    const available = activeLists().filter(list => list.ownerUid === currentUser?.uid);
+    $('questionListSelect').innerHTML = `<option value="">Do not add to a list</option>${available.map(list => `<option value="${esc(list.id)}">${esc(list.name)}</option>`).join('')}<option value="__new__">+ Create new list</option>`;
+    $('questionListSelect').value = selected === '__new__' || available.some(list => list.id === selected) ? selected : '';
+    const creating = $('questionListSelect').value === '__new__';
+    $('questionNewListField').hidden = !creating;
+    $('questionNewListName').required = creating;
 }
 
 function renderImportListOptions() {

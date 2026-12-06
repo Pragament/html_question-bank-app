@@ -1,3 +1,4 @@
+import { prepareListMath } from './list-math.js';
 import { listOptionOrder } from './paper-core.js';
 import { PASSAGES_COLLECTION, referencesPassage, loadPassages, questionPromptHtml } from './comprehension.js';
 
@@ -277,7 +278,8 @@ function translationSummary(q) {
 }
 
 async function renderMathAndDiagrams(root) {
-    root.querySelectorAll('.math-token').forEach(token => {
+    prepareListMath(root);
+    root.querySelectorAll('[data-latex]').forEach(token => {
         const latex = token.dataset.latex;
         if (latex && window.katex) token.innerHTML = window.katex.renderToString(latex, { throwOnError: false, displayMode: token.dataset.display === 'block' });
     });
