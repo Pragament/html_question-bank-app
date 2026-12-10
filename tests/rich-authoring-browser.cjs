@@ -97,6 +97,13 @@ try{
  await page.fill('#bulkCount','0');await page.click('#bulkAdd');await page.waitForFunction(()=>document.querySelector('#status').classList.contains('error'));
  // Verify that the bank modal uses the same floating toolbar and permits nested insertion dialogs.
  page.once('dialog',dialog=>dialog.accept());await page.goto(base+'/index.html');await page.click('#newQuestionBtn');
+ assert.equal(await page.locator('#qType').inputValue(),'short_answer');
+ await page.selectOption('#questionListSelect','__new__');
+ assert.equal(await page.locator('#questionNewListField').isVisible(),true);
+ await page.locator('#questionNewListName').fill('Quick list');
+ await page.selectOption('#questionListSelect','');
+ assert.equal(await page.locator('#questionNewListField').isVisible(),false);
+ await page.selectOption('#qType','mcq');
  assert.equal(await page.locator('#questionFloatingToolbar').isVisible(),true);
  const bankPrompt=page.locator('#qPrompt');await bankPrompt.fill('Bank question ');await bankPrompt.focus();await page.locator('[data-author-insert="equation"]').click();await page.fill('#authoringSource','\\frac{3}{4}');await page.click('#authoringInsert');
  assert.equal(await bankPrompt.locator('[data-latex]').count(),1);assert.equal(await page.locator('#questionDialog').evaluate(el=>el.open),true);
